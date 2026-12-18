@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+credentials.json
+token.json
+client_secret*.json
+.remoter-local/
+kuyruk/
