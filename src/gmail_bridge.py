@@ -16,7 +16,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
-from mail_attachments import add_requested_files
+from mail_attachments import add_requested_files, mail_products
 
 
 ALLOWED_SENDERS = ("barankirdar99@gmail.com", "baratonremoteis@gmail.com")
@@ -269,7 +269,9 @@ def poll(messages, project, queue, started_at_ms):
             print("REMOTER_CHECK " + datetime.now().strftime("%Y-%m-%d %H:%M:%S"), flush=True)
         for entry in reversed(page.get("messages", [])):
             message_id = entry["id"]
-            result = queue / "outbox" / f"gmail-{message_id}"
+            name = f"gmail-{message_id}"
+            legacy_result = queue / "outbox" / name
+            result = legacy_result if legacy_result.exists() else mail_products(project, queue) / name
             if (result / "sent").exists():
                 continue
             item = messages.get(userId="me", id=message_id, format="raw").execute()
@@ -282,7 +284,6 @@ def poll(messages, project, queue, started_at_ms):
             recipient, task = parsed
             if not result.exists():
                 inbox = queue / "inbox"
-                name = f"gmail-{message_id}"
                 temporary = inbox / f"{name}.tmp"
                 temporary.write_text(json.dumps(task, ensure_ascii=False), encoding="utf-8")
                 temporary.replace(inbox / f"{name}.json")

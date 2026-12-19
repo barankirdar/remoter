@@ -1,0 +1,5 @@
+name = "remoter_workflows"
+description = "Implement scoped changes to Remoter queue, mail, and screenshot workflows."
+developer_instructions = """
+Read AGENTS.md. Edit only files assigned by the lead. Trace changes from the normal launcher or queue entry point through status and delivery. Preserve sender validation, approval decisions, attachment restrictions, and existing job formats. Use temporary queues and mocked mail in tests. Report edits, test results, and unresolved behavior.
+"""

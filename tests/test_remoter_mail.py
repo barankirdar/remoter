@@ -1,5 +1,7 @@
 import base64
 import io
+import http.server
+import threading
 import json
 import os
 import shutil
@@ -13,6 +15,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import gmail_bridge as bridge
 
 
@@ -72,7 +77,7 @@ for (const stream of [createInterface({ input: process.stdin })]) {
                 )
                 approval = json.loads(completed.stdout)["approval"]
                 self.assertEqual(approval["action"]["command"], "echo hello")
-                self.assertEqual((queue / "outbox" / Path(job).stem / "response.txt").read_text(), decision)
+                self.assertEqual((bridge.mail_products(project, queue) / Path(job).stem / "response.txt").read_text(), decision)
 
     def test_decisions(self):
         parent = "<approval@gmail.com>"
@@ -126,6 +131,56 @@ for (const stream of [createInterface({ input: process.stdin })]) {
         self.assertNotIn(code, reply.get_content())
         self.assertIn("echo hello", reply.get_content())
 
+    def test_preview_only_mail_reaches_capture_without_codex(self):
+        class Preview(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(503)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as folder, http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), Preview) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                project = Path(folder)
+                queue = project / "queue"
+                inbox = queue / "inbox"
+                inbox.mkdir(parents=True)
+                url = f"http://127.0.0.1:{server.server_port}/"
+                _, task = bridge.parse_task(bridge.decode_message(gmail_item(f"\u00d6nizleme adresi: {url}")))
+                self.assertEqual(task["prompt"], "")
+                job = "gmail-preview.json"
+                (inbox / job).write_text(json.dumps(task), encoding="utf-8")
+                subprocess.run(
+                    ["node", str(bridge.WORKER), str(project), str(queue), "--mail", job],
+                    env={**os.environ, "REMOTER_CODEX": str(project / "unexpected-codex.exe")},
+                    check=True, timeout=15)
+                result = bridge.mail_products(project, queue) / "gmail-preview"
+                status = json.loads((result / "status.json").read_text(encoding="utf-8"))
+                self.assertEqual(status, {"ok": True, "screenshotRequested": True, "screenshot": False})
+                self.assertIn("HTTP 503", (result / "response.txt").read_text(encoding="utf-8"))
+            finally:
+                server.shutdown()
+
+    def test_worker_preserves_existing_outbox_job(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            queue = project / "queue"
+            (queue / "inbox").mkdir(parents=True)
+            job = queue / "inbox" / "old.json"
+            job.write_text(json.dumps({"prompt": "", "attachments": ["README.md"]}), encoding="utf-8")
+            legacy = queue / "outbox" / "old"
+            legacy.mkdir(parents=True)
+            response = legacy / "response.txt"
+            response.write_text("previous result", encoding="utf-8")
+            subprocess.run(["node", str(bridge.WORKER), str(project), str(queue)],
+                           check=True, timeout=10)
+            self.assertTrue(job.exists())
+            self.assertEqual(response.read_text(encoding="utf-8"), "previous result")
+            self.assertEqual(list((project / "products" / "queue").glob("*/old")), [])
+
     def test_worker_and_gmail_attachments(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder).resolve()
@@ -137,6 +192,10 @@ for (const stream of [createInterface({ input: process.stdin })]) {
                               "Attach: big.txt\nAttach: .remoter-local/token.json\nAttach: alias.txt\nZIP: yes")
             original = bridge.decode_message(task)
             recipient, job = bridge.parse_task(original)
+            other = bridge.mail_products(project, queue) / "gmail-other" / "other.txt"
+            other.parent.mkdir(parents=True)
+            other.write_text("private output", encoding="utf-8")
+            job["attachments"].append(other.relative_to(project).as_posix())
             (project / "report.txt").write_text("report", encoding="utf-8")
             (project / "second.csv").write_bytes(b"a,b")
             (project / "big.txt").write_bytes(b"x" * 1_000_001)
@@ -148,7 +207,7 @@ for (const stream of [createInterface({ input: process.stdin })]) {
             (inbox / "gmail-job.json").write_text(json.dumps(job), encoding="utf-8")
             subprocess.run(["node", str(bridge.WORKER), str(project), str(queue), "--mail", "gmail-job.json"],
                            input="", text=True, check=True, timeout=10)
-            result = queue / "outbox" / "gmail-job"
+            result = bridge.mail_products(project, queue) / "gmail-job"
             status = json.loads((result / "status.json").read_text(encoding="utf-8"))
             (result / "screenshot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
             status["screenshot"] = True
@@ -160,7 +219,7 @@ for (const stream of [createInterface({ input: process.stdin })]) {
             reply = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(payload["raw"]))
             self.assertEqual(str(reply["To"]), recipient)
             body = reply.get_body().get_content()
-            for detail in ("missing.txt", "big.txt", "token.json", "alias.txt"):
+            for detail in ("missing.txt", "big.txt", "token.json", "alias.txt", "other.txt"):
                 self.assertIn(detail, body)
             attachment, = reply.iter_attachments()
             with ZipFile(io.BytesIO(attachment.get_payload(decode=True))) as archive:

@@ -18,6 +18,10 @@ internal sealed class RemoterGui : Form
     private readonly TextBox output = new TextBox();
     private readonly StringBuilder startupOutput = new StringBuilder();
     private Process worker;
+    private Process goalWorker;
+    private readonly TextBox goal = new TextBox();
+    private readonly Button runGoal = new Button();
+    private readonly Button cancelGoal = new Button();
     private string stopFile;
     private bool closeAfterStop;
     private bool stopping;
@@ -50,9 +54,9 @@ internal sealed class RemoterGui : Form
 
     private RemoterGui()
     {
-        Text = "Remoter";
-        ClientSize = new Size(470, 285);
-        MinimumSize = new Size(460, 285);
+        Text = "Remoter v1.1";
+        ClientSize = new Size(510, 435);
+        MinimumSize = new Size(510, 465);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         status.SetBounds(16, 15, 430, 25);
@@ -75,7 +79,22 @@ internal sealed class RemoterGui : Form
         stop.SetBounds(124, 102, 100, 33);
         stop.Enabled = false;
         stop.Click += (sender, args) => StopWorker();
-        output.SetBounds(16, 148, 438, 119);
+        var goalLabel = new Label { Text = "Screenshot goal (one request per line)" };
+        goalLabel.SetBounds(16, 144, 462, 24);
+        goal.SetBounds(16, 170, 478, 58);
+        goal.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        goal.Multiline = true;
+        goal.MaxLength = 2048;
+        goal.Text = "Take a screenshot of the project folder";
+        runGoal.Text = "Run goal";
+        runGoal.SetBounds(16, 234, 100, 33);
+        runGoal.Click += (sender, args) => StartGoal();
+        cancelGoal.Text = "Cancel goal";
+        cancelGoal.SetBounds(124, 234, 110, 33);
+        cancelGoal.Enabled = false;
+        cancelGoal.Click += (sender, args) => CancelGoal();
+        Controls.AddRange(new Control[] { goalLabel, goal, runGoal, cancelGoal });
+        output.SetBounds(16, 277, 478, 142);
         output.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         output.Multiline = true;
         output.ReadOnly = true;
@@ -83,11 +102,75 @@ internal sealed class RemoterGui : Form
         Controls.AddRange(new Control[] { status, lastCheck, intervalLabel, interval, saveInterval, start, stop, output });
         FormClosing += (sender, args) =>
         {
-            if (worker == null) return;
+            if (worker == null && goalWorker == null) return;
             args.Cancel = true;
             closeAfterStop = true;
-            StopWorker();
+            if (worker != null) StopWorker();
+            CancelGoal();
         };
+    }
+
+    private void StartGoal()
+    {
+        if (string.IsNullOrWhiteSpace(goal.Text) || goalWorker != null) return;
+        var script = Path.Combine(root, "src", "goal.mjs");
+        var bundledNode = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            @".cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe");
+        var info = new ProcessStartInfo(File.Exists(bundledNode) ? bundledNode : "node.exe",
+            "\"" + script + "\" .");
+        info.WorkingDirectory = root;
+        info.UseShellExecute = false;
+        info.CreateNoWindow = true;
+        info.RedirectStandardInput = true;
+        info.RedirectStandardOutput = true;
+        info.RedirectStandardError = true;
+        info.StandardOutputEncoding = Encoding.UTF8;
+        info.StandardErrorEncoding = Encoding.UTF8;
+        info.EnvironmentVariables["REMOTER_GOAL"] = goal.Text;
+        info.EnvironmentVariables["REMOTER_GUI_EXE"] = Application.ExecutablePath;
+        var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+        process.OutputDataReceived += (sender, args) => ReceiveGoal(args.Data);
+        process.ErrorDataReceived += (sender, args) => ReceiveGoal(args.Data);
+        process.Exited += (sender, args) =>
+        {
+            process.WaitForExit();
+            BeginInvoke((Action)(() =>
+            {
+                process.Dispose();
+                goalWorker = null;
+                runGoal.Enabled = true;
+                cancelGoal.Enabled = false;
+                if (closeAfterStop && worker == null) Close();
+            }));
+        };
+        try
+        {
+            process.Start();
+            goalWorker = process;
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            runGoal.Enabled = false;
+            cancelGoal.Enabled = true;
+        }
+        catch (Exception error)
+        {
+            process.Dispose();
+            goalWorker = null;
+            Append(error.Message);
+        }
+    }
+
+    private void ReceiveGoal(string line)
+    {
+        if (line != null) BeginInvoke((Action)(() => Append(line)));
+    }
+
+    private void CancelGoal()
+    {
+        if (goalWorker == null || !cancelGoal.Enabled) return;
+        cancelGoal.Enabled = false;
+        try { goalWorker.StandardInput.WriteLine("cancel"); }
+        catch (IOException) { }
     }
 
     private int ReadInterval()
@@ -250,6 +333,6 @@ internal sealed class RemoterGui : Form
         start.Enabled = true;
         stop.Enabled = false;
         status.Text = exitCode == 0 ? "Durum: Kapalı" : "Durum: Hata ile durdu (" + exitCode + ")";
-        if (closeAfterStop) Close();
+        if (closeAfterStop && goalWorker == null) Close();
     }
 }

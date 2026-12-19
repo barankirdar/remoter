@@ -1,3 +1,4 @@
+import hashlib
 import io
 import mimetypes
 import os
@@ -8,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 MAX_BYTES = 1_000_000
 MAX_FILES = 16
-PRIVATE_DIRS = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".remoter-local", ".venv", ".agents"}
+PRIVATE_DIRS = {".git", ".codex", ".ssh", ".aws", ".gnupg", ".remoter-local", ".venv", ".agents", "products"}
 PRIVATE_FILES = {"auth.json", "id_rsa", "id_ed25519", "id_ecdsa", ".netrc", ".npmrc", ".pypirc",
                  "status.json", "explorer-error.txt", "sent", "status.tmp"}
 
@@ -28,6 +29,11 @@ def same_or_within(path, root):
     return path == root or root in path.parents
 
 
+def mail_products(project, queue):
+    queue_id = hashlib.sha256(str(queue.resolve()).encode("utf-8")).hexdigest()[:16]
+    return project / "products" / "mail" / queue_id
+
+
 def read_attachment(request, project, result, config):
     root = project
     label = request
@@ -42,9 +48,12 @@ def read_attachment(request, project, result, config):
         raise ValueError("path is invalid or private")
 
     config = config.resolve(strict=True)
-    expected_root = config / "queue" / "outbox" / result.name if from_output else project
+    queue = config / "queue"
+    expected_roots = {project}
+    if from_output:
+        expected_roots = {queue / "outbox" / result.name, mail_products(project, queue) / result.name}
     root = root.resolve(strict=True)
-    if root != expected_root:
+    if root not in expected_roots:
         raise ValueError("attachment root resolves to an unexpected folder")
     target = root
     for part in relative.parts:

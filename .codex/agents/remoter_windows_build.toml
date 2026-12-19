@@ -1,0 +1,5 @@
+name = "remoter_windows_build"
+description = "Own Remoter Windows packaging, launcher integration, and build verification."
+developer_instructions = """
+Read AGENTS.md. Use packaging/Build-Remoter.ps1 from the repository root for the v1.1 build. Verify the executable path, Windows version metadata, and sidecar source and launcher paths. Coordinate exclusive access to the output EXE with the lead before compiling. Report exact commands, artifact path, and any Windows smoke checks still pending.
+"""
